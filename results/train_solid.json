@@ -1,0 +1,41 @@
+{
+  "data_dir": "data_solid",
+  "epochs": 8,
+  "results": [
+    {
+      "p": 0.0,
+      "test_acc": 0.91,
+      "conflict_acc": 0.8866666666666667
+    },
+    {
+      "p": 0.5,
+      "test_acc": 0.9433333333333334,
+      "conflict_acc": 0.9433333333333334
+    },
+    {
+      "p": 0.7,
+      "test_acc": 0.88,
+      "conflict_acc": 0.6833333333333333
+    },
+    {
+      "p": 0.8,
+      "test_acc": 0.8566666666666667,
+      "conflict_acc": 0.45
+    },
+    {
+      "p": 0.9,
+      "test_acc": 0.9,
+      "conflict_acc": 0.38333333333333336
+    },
+    {
+      "p": 0.95,
+      "test_acc": 0.94,
+      "conflict_acc": 0.32
+    },
+    {
+      "p": 1.0,
+      "test_acc": 0.9766666666666667,
+      "conflict_acc": 0.09666666666666666
+    }
+  ]
+}

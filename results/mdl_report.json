@@ -1,0 +1,15 @@
+{
+  "shapes": {
+    "triangle": 1307.92,
+    "circle": 1150.0,
+    "square": 793.72
+  },
+  "backgrounds": {
+    "solid": 287.28,
+    "gradient": 8035.44,
+    "stripes": 1251.8133333333333,
+    "checker": 834.28,
+    "noise": 86809.88,
+    "blobs": 1827.1866666666667
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "data_dir": "data_shape_simple",
+  "model": "full_cnn",
+  "epochs": 8,
+  "results": [
+    {
+      "p": 0.0,
+      "test_acc": 0.78,
+      "conflict_acc": 0.77
+    },
+    {
+      "p": 0.5,
+      "test_acc": 0.6666666666666666,
+      "conflict_acc": 0.47333333333333333
+    },
+    {
+      "p": 0.7,
+      "test_acc": 0.73,
+      "conflict_acc": 0.45
+    },
+    {
+      "p": 0.8,
+      "test_acc": 0.8,
+      "conflict_acc": 0.31666666666666665
+    },
+    {
+      "p": 0.9,
+      "test_acc": 0.8466666666666667,
+      "conflict_acc": 0.2733333333333333
+    },
+    {
+      "p": 0.95,
+      "test_acc": 0.8833333333333333,
+      "conflict_acc": 0.12
+    },
+    {
+      "p": 1.0,
+      "test_acc": 0.9566666666666667,
+      "conflict_acc": 0.02
+    }
+  ]
+}

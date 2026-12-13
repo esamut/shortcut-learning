@@ -1,0 +1,272 @@
+"""
+Real-data validation on Waterbirds (Sagawa et al., 2020), per reviewer
+feedback. We don't have bird/background segmentation masks, so instead of
+isolating "bird alone" / "background alone" (our synthetic methodology),
+we adapt the approach to what's actually standard in the MDL/V-information
+probing literature for real data: run the *same* sample-complexity and
+prequential-MDL pipeline on the *same* full (uncropped) photos, once with
+y = bird type (landbird/waterbird) as the label, once with y = place
+(land/water background) as the label. Whichever attribute is easier to
+learn from the full photo is the predicted shortcut.
+
+We also build our own p-sweep: the dataset gives us all 4 groups
+(landbird/land, landbird/water, waterbird/land, waterbird/water), so we
+can resample them at any correlation rate p, exactly like our synthetic
+D_p generator, and directly test whether the predicted-easier attribute
+is the one the model actually latches onto.
+
+Usage:
+    python waterbirds_experiment.py cache          # one-time: download+decode+cache images
+    python waterbirds_experiment.py sample-complexity
+    python waterbirds_experiment.py prequential-mdl
+    python waterbirds_experiment.py p-sweep --p 0.5 0.7 0.8 0.9 0.95 1.0
+"""
+import argparse
+import io
+import json
+import math
+import random
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from PIL import Image
+from torch.utils.data import DataLoader, TensorDataset
+
+from models import SmallCNN, accuracy, normalize, train_fixed_epochs
+
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+IMG_SIZE = 64
+CACHE_PATH = Path("results/waterbirds_cache.pt")
+RESULTS_DIR = Path("results")
+PARQUET_URLS = {
+    "train": "https://huggingface.co/datasets/grodino/waterbirds/resolve/main/data/train-00000-of-00001.parquet",
+    "test": "https://huggingface.co/datasets/grodino/waterbirds/resolve/main/data/test-00000-of-00001.parquet",
+}
+N_LIST = [5, 10, 20, 50, 100, 200, 400]
+EPOCHS = 15
+BATCH_SIZE = 16
+LR = 1e-3
+THRESHOLD = 0.9
+
+
+# --------------------------------------------------------------------------
+# Download + decode + cache
+# --------------------------------------------------------------------------
+def build_cache():
+    import pyarrow.parquet as pq
+
+    tmp_dir = Path("/tmp/wb")
+    tmp_dir.mkdir(exist_ok=True)
+    xs, ys, places = [], [], []
+
+    for split, url in PARQUET_URLS.items():
+        path = tmp_dir / f"{split}.parquet"
+        if not path.exists():
+            print(f"downloading {split}...")
+            urllib.request.urlretrieve(url, path)
+        t = pq.read_table(path, columns=["image", "label", "place"])
+        d = t.to_pydict()
+        print(f"decoding {split}: {len(d['label'])} images...")
+        for img_struct, y, place in zip(d["image"], d["label"], d["place"]):
+            img = Image.open(io.BytesIO(img_struct["bytes"])).convert("RGB")
+            img = img.resize((IMG_SIZE, IMG_SIZE))
+            x = torch.from_numpy(np.asarray(img, dtype="float32") / 255.0).permute(2, 0, 1)
+            xs.append(x)
+            ys.append(y)
+            places.append(place)
+
+    data = {"x": torch.stack(xs), "y": torch.tensor(ys), "place": torch.tensor(places)}
+    CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(data, CACHE_PATH)
+    print(f"cached {len(ys)} images to {CACHE_PATH}")
+
+
+def load_cache():
+    if not CACHE_PATH.exists():
+        raise SystemExit(f"No cache at {CACHE_PATH}. Run `python waterbirds_experiment.py cache` first.")
+    return torch.load(CACHE_PATH)
+
+
+def group_indices(data):
+    """{(y, place): [indices]} -- the 4 Waterbirds groups."""
+    y, place = data["y"], data["place"]
+    groups = {}
+    for yy in (0, 1):
+        for pp in (0, 1):
+            idx = ((y == yy) & (place == pp)).nonzero(as_tuple=True)[0].tolist()
+            groups[(yy, pp)] = idx
+    return groups
+
+
+# --------------------------------------------------------------------------
+# Sample complexity / prequential MDL, predicting EITHER y OR place from
+# the full (uncropped) image -- no isolation needed.
+# --------------------------------------------------------------------------
+def make_dataset(data, indices, label_key):
+    x = data["x"][indices]
+    y = data[label_key][indices]
+    return TensorDataset(x, y)
+
+
+def sample_complexity(label_key, data, rng, seed=0):
+    all_idx = list(range(len(data["y"])))
+    rng.shuffle(all_idx)
+    test_idx, pool_idx = all_idx[:400], all_idx[400:]
+    test_ds = make_dataset(data, test_idx, label_key)
+    test_loader = DataLoader(test_ds, batch_size=64)
+
+    acc_by_n = []
+    for n in N_LIST:
+        train_idx = pool_idx[:n * 2]  # 2 classes
+        if len(train_idx) < n * 2:
+            break
+        train_ds = make_dataset(data, train_idx, label_key)
+        train_loader = DataLoader(train_ds, batch_size=BATCH_SIZE, shuffle=True)
+        torch.manual_seed(seed)
+        model = SmallCNN(n_classes=2).to(DEVICE)
+        train_fixed_epochs(model, train_loader, DEVICE, EPOCHS, LR)
+        acc = accuracy(model, test_loader, DEVICE)
+        acc_by_n.append((n, acc))
+        print(f"  N={n:4d}  acc={acc:.3f}")
+
+    n_star = next((n for n, a in acc_by_n if a >= THRESHOLD), None)
+    return acc_by_n, n_star
+
+
+def prequential_mdl(label_key, data, rng, seed=0):
+    all_idx = list(range(len(data["y"])))
+    rng.shuffle(all_idx)
+    LOG2_K = 1.0  # 2 balanced classes
+
+    boundaries = [0] + N_LIST
+    total_bits = 0.0
+    block_costs = []
+    for lo, hi in zip(boundaries[:-1], boundaries[1:]):
+        prefix_idx = all_idx[:lo * 2]
+        block_idx = all_idx[lo * 2:hi * 2]
+        block_ds = make_dataset(data, block_idx, label_key)
+        block_loader = DataLoader(block_ds, batch_size=64)
+
+        if not prefix_idx:
+            cost = LOG2_K * len(block_ds)
+        else:
+            train_ds = make_dataset(data, prefix_idx, label_key)
+            train_loader = DataLoader(train_ds, batch_size=BATCH_SIZE, shuffle=True)
+            torch.manual_seed(seed)
+            model = SmallCNN(n_classes=2).to(DEVICE)
+            train_fixed_epochs(model, train_loader, DEVICE, EPOCHS, LR)
+            model.eval()
+            total = 0.0
+            with torch.no_grad():
+                for x, y in block_loader:
+                    x, y = normalize(x.to(DEVICE)), y.to(DEVICE)
+                    total += F.cross_entropy(model(x), y, reduction="sum").item()
+            cost = total / math.log(2)
+        total_bits += cost
+        block_costs.append({"lo": lo, "hi": hi, "bits": cost})
+        print(f"  [{lo:4d},{hi:4d})  {cost:8.2f} bits")
+
+    return total_bits, block_costs
+
+
+# --------------------------------------------------------------------------
+# Custom p-sweep: resample the 4 groups at a chosen correlation p
+# --------------------------------------------------------------------------
+def build_p_split(groups, p, n_per_class, rng, force_conflict=False):
+    xs_idx, ys = [], []
+    for y in (0, 1):
+        matched, mismatched = groups[(y, y)], groups[(y, 1 - y)]
+        for _ in range(n_per_class):
+            use_matched = (not force_conflict) and (rng.random() < p)
+            pool = matched if use_matched else mismatched
+            xs_idx.append(rng.choice(pool))
+            ys.append(y)
+    return xs_idx, ys
+
+
+def run_p_sweep(p_values, n_train_per_class, n_test_per_class, data, groups, seed=0):
+    results = []
+    for p in p_values:
+        rng = random.Random(seed)
+        train_idx, train_y = build_p_split(groups, p, n_train_per_class, rng)
+        test_idx, test_y = build_p_split(groups, p, n_test_per_class, rng)
+        conflict_idx, conflict_y = build_p_split(groups, p, n_test_per_class, rng, force_conflict=True)
+
+        train_ds = TensorDataset(data["x"][train_idx], torch.tensor(train_y))
+        test_ds = TensorDataset(data["x"][test_idx], torch.tensor(test_y))
+        conflict_ds = TensorDataset(data["x"][conflict_idx], torch.tensor(conflict_y))
+
+        torch.manual_seed(seed)
+        model = SmallCNN(n_classes=2).to(DEVICE)
+        train_loader = DataLoader(train_ds, batch_size=32, shuffle=True)
+        train_fixed_epochs(model, train_loader, DEVICE, 8, 1e-3)
+
+        test_acc = accuracy(model, DataLoader(test_ds, batch_size=64), DEVICE)
+        conflict_acc = accuracy(model, DataLoader(conflict_ds, batch_size=64), DEVICE)
+        results.append({"p": p, "test_acc": test_acc, "conflict_acc": conflict_acc})
+        print(f"  p={p:.2f}  test_acc={test_acc:.3f}  conflict_acc={conflict_acc:.3f}")
+    return results
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("cache")
+    sc_p = sub.add_parser("sample-complexity")
+    sc_p.add_argument("--seed", type=int, default=0)
+    pm_p = sub.add_parser("prequential-mdl")
+    pm_p.add_argument("--seed", type=int, default=0)
+    ps_p = sub.add_parser("p-sweep")
+    ps_p.add_argument("--p", type=float, nargs="+", required=True)
+    ps_p.add_argument("--n-train-per-class", type=int, default=300)
+    ps_p.add_argument("--n-test-per-class", type=int, default=100)
+    ps_p.add_argument("--seed", type=int, default=0)
+    args = ap.parse_args()
+
+    if args.cmd == "cache":
+        build_cache()
+        return
+
+    data = load_cache()
+    print(f"device: {DEVICE}")
+    print(f"loaded {len(data['y'])} cached images\n")
+
+    if args.cmd == "sample-complexity":
+        out = {}
+        for label_key, name in [("y", "bird_type"), ("place", "background_place")]:
+            print(f"== {name} ==")
+            rng = random.Random(args.seed)
+            acc_by_n, n_star = sample_complexity(label_key, data, rng, args.seed)
+            out[name] = {"curve": acc_by_n, "n_star": n_star}
+            print(f"  -> N* = {n_star}\n")
+        RESULTS_DIR.mkdir(exist_ok=True)
+        (RESULTS_DIR / "waterbirds_sample_complexity.json").write_text(json.dumps(out, indent=2))
+        print("saved to results/waterbirds_sample_complexity.json")
+
+    elif args.cmd == "prequential-mdl":
+        out = {}
+        for label_key, name in [("y", "bird_type"), ("place", "background_place")]:
+            print(f"== {name} ==")
+            rng = random.Random(args.seed)
+            total_bits, blocks = prequential_mdl(label_key, data, rng, args.seed)
+            out[name] = {"total_bits": total_bits, "blocks": blocks}
+            print(f"  -> total = {total_bits:.1f} bits\n")
+        RESULTS_DIR.mkdir(exist_ok=True)
+        (RESULTS_DIR / "waterbirds_prequential_mdl.json").write_text(json.dumps(out, indent=2))
+        print("saved to results/waterbirds_prequential_mdl.json")
+
+    elif args.cmd == "p-sweep":
+        groups = group_indices(data)
+        print({k: len(v) for k, v in groups.items()})
+        results = run_p_sweep(args.p, args.n_train_per_class, args.n_test_per_class,
+                               data, groups, args.seed)
+        RESULTS_DIR.mkdir(exist_ok=True)
+        (RESULTS_DIR / "waterbirds_p_sweep.json").write_text(json.dumps({"results": results}, indent=2))
+        print("saved to results/waterbirds_p_sweep.json")
+
+
+if __name__ == "__main__":
+    main()
