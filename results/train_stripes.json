@@ -1,41 +1,42 @@
 {
   "data_dir": "data_stripes",
+  "model": "full_cnn",
   "epochs": 8,
   "results": [
     {
       "p": 0.0,
-      "test_acc": 0.8266666666666667,
-      "conflict_acc": 0.82
+      "test_acc": 0.82,
+      "conflict_acc": 0.83
     },
     {
       "p": 0.5,
-      "test_acc": 0.74,
-      "conflict_acc": 0.61
+      "test_acc": 0.7233333333333334,
+      "conflict_acc": 0.5766666666666667
     },
     {
       "p": 0.7,
-      "test_acc": 0.7666666666666667,
-      "conflict_acc": 0.41333333333333333
+      "test_acc": 0.7633333333333333,
+      "conflict_acc": 0.4533333333333333
     },
     {
       "p": 0.8,
-      "test_acc": 0.8666666666666667,
-      "conflict_acc": 0.43
+      "test_acc": 0.85,
+      "conflict_acc": 0.46
     },
     {
       "p": 0.9,
-      "test_acc": 0.8833333333333333,
-      "conflict_acc": 0.4166666666666667
+      "test_acc": 0.8866666666666667,
+      "conflict_acc": 0.3933333333333333
     },
     {
       "p": 0.95,
-      "test_acc": 0.9366666666666666,
-      "conflict_acc": 0.37
+      "test_acc": 0.9233333333333333,
+      "conflict_acc": 0.3233333333333333
     },
     {
       "p": 1.0,
       "test_acc": 0.9866666666666667,
-      "conflict_acc": 0.20333333333333334
+      "conflict_acc": 0.18666666666666668
     }
   ]
 }

@@ -1,41 +1,42 @@
 {
   "data_dir": "data_gradient",
+  "model": "full_cnn",
   "epochs": 8,
   "results": [
     {
       "p": 0.0,
-      "test_acc": 0.9466666666666667,
-      "conflict_acc": 0.9266666666666666
+      "test_acc": 0.92,
+      "conflict_acc": 0.8933333333333333
     },
     {
       "p": 0.5,
-      "test_acc": 0.9566666666666667,
-      "conflict_acc": 0.9566666666666667
+      "test_acc": 0.9433333333333334,
+      "conflict_acc": 0.94
     },
     {
       "p": 0.7,
-      "test_acc": 0.9366666666666666,
-      "conflict_acc": 0.8766666666666667
+      "test_acc": 0.9433333333333334,
+      "conflict_acc": 0.9033333333333333
     },
     {
       "p": 0.8,
-      "test_acc": 0.9266666666666666,
-      "conflict_acc": 0.7966666666666666
+      "test_acc": 0.9133333333333333,
+      "conflict_acc": 0.69
     },
     {
       "p": 0.9,
-      "test_acc": 0.92,
-      "conflict_acc": 0.5266666666666666
+      "test_acc": 0.9366666666666666,
+      "conflict_acc": 0.5833333333333334
     },
     {
       "p": 0.95,
-      "test_acc": 0.9333333333333333,
-      "conflict_acc": 0.4166666666666667
+      "test_acc": 0.94,
+      "conflict_acc": 0.37333333333333335
     },
     {
       "p": 1.0,
-      "test_acc": 0.97,
-      "conflict_acc": 0.14333333333333334
+      "test_acc": 0.9666666666666667,
+      "conflict_acc": 0.12333333333333334
     }
   ]
 }

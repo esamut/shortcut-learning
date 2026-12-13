@@ -1,29 +1,21 @@
 # Which Notion of Complexity Governs Shortcut Learning?
 
-Given a dataset where a label is spuriously correlated with a background
-feature at rate `p`, which notion of "complexity" (sample complexity,
-MDL, or V-information) best predicts `p_c`, the point where a model
-starts relying on the shortcut instead of the real signal?
-
-This repo generates synthetic shape-on-background images, trains small
-models under varying correlation `p`, computes four complexity measures
-in isolation, and tests whether they predict shortcut behavior. Then it
-validates the result on a second, independent complexity axis and on a
-real dataset (Waterbirds).
-
-All models are small (the main architecture is 286K parameters), so
-everything runs comfortably on CPU. No GPU required.
+Can the difficulty of learning a background cue tell us when a classifier
+will rely on it? We compare four measures on synthetic shape-on-background
+images, then vary the foreground difficulty and run a separate correlation
+sweep on Waterbirds. The main CNN has about 286K parameters and can be
+trained on a CPU.
 
 ![6 background families x 3 shape classes, matched correlation (p=1).](samples/background_families.png)
 
-Each row is a background family (solid, gradient, stripes, checker, noise,
-blobs), each column a shape class, correctly correlated. There's also an
-n-gon shape-complexity axis (`--shape-level simple/medium/complex`):
+Each row shows one background family and each column one shape class.
+For the foreground experiment, we replace the default shapes with sets of
+polygons (`--shape-level simple/medium/complex`):
 
 ![Shape-complexity levels: simple (triangle/square/pentagon), medium (pentagon/heptagon/nonagon), complex (nonagon/12-gon/16-gon, nearly indistinguishable).](samples/shape_complexity_levels.png)
 
-And the real Waterbirds validation set (2 examples per group: landbird/land,
-landbird/water, waterbird/land, waterbird/water):
+Waterbirds has four groups: landbirds and waterbirds, each photographed
+on land and water backgrounds.
 
 ![Waterbirds: 2 examples per group.](samples/waterbirds_groups.png)
 
@@ -45,25 +37,36 @@ Runs every experiment in order and regenerates all figures. Takes about
 download, cached afterward, gitignored). See the script for the
 individual commands if you want to run a subset.
 
+## Synthetic setup
+
+The label is the foreground shape. With probability `p`, the background
+class matches the shape class; otherwise it is drawn uniformly from the
+two other classes. At `p=0` the background always disagrees and still
+rules out one class. Independence occurs at `p=1/3`, which we did not
+sample. For each `p`, we train a new model and evaluate it both on a test
+set with the same match probability and on a conflict set where the
+background always disagrees.
+
+We define `p_c` by linearly interpolating the first downward crossing of
+50% conflict accuracy. This is a cutoff for comparing curves, not a
+measurement of which feature the model used on a given image.
+
 ## The four complexity measures
 
-- **Raw MDL** (`dataset.py`). `zlib`-compressed size of the image, in
-  bits. A standard Kolmogorov-complexity proxy that measures the
-  complexity of the data, not of any label-predicting function.
-- **Sample complexity** (`sample_complexity.py`). Smallest N (examples
-  per class) at which a fixed model reaches 90% test accuracy on a
-  feature alone.
-- **V-information** (`v_information.py`; Xu et al. 2020). $I_V(X \to Y) =
-  H_V(Y) - H_V(Y \mid X)$, where both terms are the best achievable loss
-  (no-input baseline vs. real input) for a bounded model family $V$.
-  Computed across a capacity hierarchy: `linear` -> `mlp` -> `local_cnn`
-  (fixed small receptive field) -> `full_cnn`.
-- **Prequential MDL** (`prequential_mdl.py`; Rissanen; Voita & Titov
-  2020). Split N examples into increasing blocks, train on each prefix,
-  charge $-\log_2 P(y\mid x)$ on the next block (uniform predictor for
-  the first block, before any training data exists). Sum over all
-  blocks, in bits. Unlike raw MDL this is a genuine function-complexity
-  measure.
+- **Raw MDL** (`dataset.py`). Image size in bits after `zlib` compression
+  of the RGB pixel bytes. It does not use the labels or a trained model.
+- **Sample complexity** (`sample_complexity.py`). The smallest tested
+  number of examples per class at which the CNN reaches 90% test accuracy
+  given the isolated feature.
+- **V-information** (`v_information.py`; Xu et al. 2020). The reduction
+  in held-out log loss, in bits per example, when a model sees the feature
+  instead of a blank input. We estimate it with four observers:
+  `linear`, a downsampled `mlp`, a central-patch `local_cnn`, and `full_cnn`.
+- **Prequential MDL** (`prequential_mdl.py`; Voita & Titov 2020). The
+  cost of encoding the labels when the images are already known. The
+  first block uses a uniform code. For each later block, train on the
+  preceding examples and sum the negative log probabilities of the
+  new labels, in bits.
 
 ## Files
 
@@ -81,15 +84,14 @@ individual commands if you want to run a subset.
 - `sample_complexity.py`, `v_information.py`, `prequential_mdl.py` are
   the three model-based complexity measures, computed on features in
   isolation.
-- `predict_pc.py` defines `p_c` precisely (interpolated threshold
-  crossing on the p-sweep curve) and fits a leave-one-out regression
-  from each measure to `p_c`. This is a genuine predictive test, not
-  just a ranking/correlation check.
-- `waterbirds_experiment.py` is the real-data validation on Waterbirds
-  (Sagawa et al., 2020). No segmentation masks needed: it runs sample
-  complexity and prequential MDL for bird type vs. background place
-  directly on full photos, and builds a resampled p-sweep from the
-  dataset's 4 natural groups. Downloads the dataset via a HuggingFace
+- `predict_pc.py` interpolates `p_c` and fits a separate linear model
+  for each measure, holding out one background family at a time.
+- `waterbirds_experiment.py` is an exploratory check on Waterbirds
+  (Sagawa et al., 2020). It compares prediction of bird type and
+  background place from full photos, not from isolated features. The
+  correlation sweep samples the four groups separately from the source
+  train and test splits, with replacement within each split. Downloads
+  the dataset via a HuggingFace
   mirror (the data itself is released for non-commercial research and
   educational use only, which applies to the data, not to the code
   here, which is MIT-licensed).
@@ -112,7 +114,7 @@ family choice genuinely changes what signal is exploitable:
 ## Usage
 
 ```bash
-# Generate a D_p dataset and find p_c
+# Generate and evaluate the solid-background sweep
 .venv/bin/python dataset.py generate --p 0.0 0.5 0.7 0.8 0.9 0.95 1.0 \
     --bg-family solid --out data
 .venv/bin/python train.py --data data --p 0.0 0.5 0.7 0.8 0.9 0.95 1.0
@@ -126,71 +128,94 @@ family choice genuinely changes what signal is exploitable:
 .venv/bin/python dataset.py report
 ```
 
-## What was found
+## Synthetic results
 
-![p-sweep: conflict accuracy vs. p for all 6 background families.](results/figures/p_sweep.png)
+![Conflict accuracy by match probability for the six background families.](results/figures/p_sweep.png)
 
-Raw MDL doesn't predict shortcut strength. `solid` (MDL about 300 bits)
-and `noise` (MDL about 87,000 bits) produce nearly identical shortcut
-curves, a 300x MDL gap with no corresponding behavioral difference. It
-measures how hard the image is to compress, not how hard the label is
-to learn.
+A noise background takes about 87,000 bits to compress, versus 287 bits
+for a solid background. Yet the CNN reaches 90% accuracy on either cue
+with two examples per class when the background is shown alone. The
+same accuracy threshold takes 200 examples per class for shapes alone
+and for `blobs`, versus 2–10 for the other backgrounds. At `p=1`,
+`blobs` retains 41.7% conflict accuracy, higher than the other five
+families but still below the 50% cutoff.
 
-Sample complexity gets the big picture right but is coarse. `shape`
-needs about 200 examples/class to learn, while five of six backgrounds
-need only 2-10. That gap is what drives shortcut learning: whenever
-background sample complexity is far below the shape's, the shortcut
-fully takes over by `p=1`. We built `blobs` (count randomly placed
-blobs, with ink area equalized across classes to block a trivial
-brightness shortcut) to match the shape's sample complexity, around
-200-400. With `blobs`, the shortcut never fully takes over, even at
-`p=1`. But sample complexity ties pairs (`noise`/`gradient` at N*=2,
-`checker`/`stripes` at N*=10) whose real shortcut strength differs a
-lot.
+### Predicting the crossing
 
-Prequential MDL resolves those ties and is the best single-architecture
-predictor we found. It keeps charging bits for every example at every
-later stage of training, not just whether a single accuracy threshold
-was crossed, so it catches cases like `gradient` that are nominally
-accurate early but still slightly miscalibrated later.
+For each background family, we fit a regression on the other five and
+predict its `p_c`. The baseline ignores the complexity measure and
+predicts the mean `p_c` of those five families.
 
-![Does each measure predict shortcut strength? Raw MDL (no relationship) vs. sample complexity (rough, ties) vs. prequential MDL (clean monotonic), worst to best, left to right.](results/figures/master_comparison.png)
+| Predictor | Leave-one-out RMSE |
+|-----------|-------------------:|
+| CNN V-information | 0.104 |
+| Mean of the other families | 0.129 |
+| Log prequential MDL | 0.132 |
+| Log compressed image size | 0.180 |
+| Log sample complexity | 0.272 |
 
-A leave-one-out regression test (`predict_pc.py`) confirms this
-quantitatively: prequential MDL and V-information both predict the
-precise `p_c` transition point with about 0.12 RMSE (on a 0-1 scale),
-vs. about 0.15 for raw MDL and 0.19 for sample complexity, the worst of
-the four despite being decent at ranking final shortcut strength.
+V-information is the only measure to beat the mean baseline at the 50%
+cutoff. Repeating the calculation at 60% or 70% puts all four measures
+behind the baseline. With six families and one seed per configuration,
+we do not have a reliable ranking across cutoffs.
 
-![Leave-one-out prediction of p_c for each measure: predicted vs. actual, closer to the dashed y=x line is better.](results/figures/predict_pc.png)
+![Leave-one-out predictions against interpolated p_c at the 50% cutoff.](results/figures/predict_pc.png)
 
-`p_c` also depends on the architecture, not just the dataset.
-V-information is defined relative to a specific model family. Swapping
-the production architecture from `full_cnn` to `mlp` made the `noise`
-shortcut, strong under `full_cnn`, nearly vanish, since `mlp`
-structurally can't compute the local-variance trick `noise` requires.
-Meanwhile `checker`, which only needs nonlinearity and not a receptive
-field, produced an identical shortcut under both architectures, exactly
-as predicted in advance from each architecture's own V-information.
+### Changing the model and the foreground
 
-![The architecture-dependence result: swapping full_cnn for mlp makes the noise shortcut nearly vanish while checker's shortcut stays identical.](results/figures/architecture_comparison.png)
+For noise at `p=1`, conflict accuracy was 0% for the CNN and 56.7% for
+the downsampled MLP. The corresponding noise probes gave about 1.59 and
+0.05 bits per example of V-information. Both models scored below 1% on
+checker conflicts at `p=1`, although their curves differed at lower
+match probabilities. The model swap also changes input resolution, so
+it does not isolate the effect of convolutions.
 
-This replicates independently on a second complexity axis. We added a
-foreground axis (shapes generalized to n-gons with increasingly close
-vertex counts, hence harder to tell apart) and found the same pattern:
-raw MDL blind to it, sample complexity ties cases it shouldn't,
-prequential MDL tracking `p_c` cleanly. Pairing harder shapes with the
-same fixed background also shows the shortcut can dominate from `p=0.5`
-or even `p=0` when the foreground alone is too hard to learn reliably.
+![CNN and downsampled MLP conflict accuracy for noise and checker backgrounds.](results/figures/architecture_comparison.png)
 
-![Foreground complexity axis: raw MDL flat/blind, sample complexity differentiates, the actual p-sweep shows a dramatic early shortcut takeover for harder shapes.](results/figures/shape_complexity.png)
+With the solid background held fixed, the medium and complex polygon
+sets had lower conflict accuracy than the simple set at every tested
+`p`. Their isolated-foreground prequential code lengths were about
+1,115, 1,511, and 2,138 bits from simple to complex; the compressed
+image sizes changed little. The medium and complex curves were already
+below 50% at the first sampled point, so they do not give a downward
+crossing to interpolate.
 
-It holds up on real data too. On Waterbirds, measuring sample
-complexity and prequential MDL for "bird type" vs. "background scene"
-directly on full photos (no segmentation needed) correctly predicted
-background as the dominant shortcut, confirmed by an actual resampled
-correlation sweep (conflict accuracy dropping from 0.57 to 0.16 as
-correlation increases).
+## Waterbirds
+
+We draw training images from the source train split and evaluation
+images from the source test split, with replacement within each split.
+The same held-out conflict sample is used throughout the sweep. From
+`p=0.5` to `p=1`, bird classification accuracy on that sample fell from
+61.9% to 21.3%. At `p=1`, accuracy on the matching test sample was 87.5%.
+
+In a separate probe using whole photos, the prequential code was shorter
+for background place than for bird type (437 vs. 506 bits). At the
+largest training budget (800 photos), test accuracy was 84.0% for place
+and 64.4% for bird type. Neither task reached 90%, so the sample
+complexity cutoff did not distinguish them. These are tests of attribute
+prediction from whole photos, not from isolated pixels of birds or
+backgrounds. The sweep tests for reliance on the background association;
+it does not test the synthetic `p_c` predictor.
+
+![Waterbirds learning curves and held-out conflict accuracy under the source-split protocol.](results/figures/waterbirds.png)
+
+To rerun Waterbirds on its own:
+
+```bash
+.venv/bin/python waterbirds_experiment.py cache
+.venv/bin/python waterbirds_experiment.py sample-complexity
+.venv/bin/python waterbirds_experiment.py prequential-mdl
+.venv/bin/python waterbirds_experiment.py p-sweep --p 0.5 0.7 0.8 0.9 0.95 1.0 \
+    --n-train-per-class 300 --n-test-per-class 80
+```
+
+The current JSONs are marked `"protocol": "source-split-v1"`. Older
+caches lack the split boundary and must be rebuilt. Older sweeps sampled
+train and test images from the same pool and should not be used as
+held-out results. The sample-complexity probe uses the source test split;
+the prequential probe codes successive blocks within the source train
+split. In both probes, `N` means `2*N` total training photos, without
+stratifying by label.
 
 ## Related work
 
@@ -210,7 +235,7 @@ correlation increases).
   dynamics under spurious correlations.
 - Shalev-Shwartz & Ben-David (2014), *Understanding Machine Learning*:
   sample complexity.
-- Xu, Zhao, Bengio & Sutskever (2020), ["A Theory of Usable Information
+- Xu, Zhao, Song, Stewart & Ermon (2020), ["A Theory of Usable Information
   Under Computational Constraints"](https://arxiv.org/abs/2002.10689):
   V-information.
 - Voita & Titov (2020), ["Information-Theoretic Probing with Minimum

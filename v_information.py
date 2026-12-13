@@ -1,5 +1,5 @@
 """
-Rigorous V-information probe (Xu, Zhao, Bengio and Sutskever, 2020;
+Rigorous V-information probe (Xu, Zhao, Song, Stewart and Ermon, 2020;
 Ethayarajh et al., 2022; used for visual feature reliance in An et al.,
 2024).
 

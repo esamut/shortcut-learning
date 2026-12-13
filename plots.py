@@ -231,7 +231,7 @@ def plot_waterbirds():
         accs = [a for _, a in sc[name]["curve"]]
         axes[0].plot(ns, accs, marker="o", label=name, color=color)
     axes[0].set_xscale("log")
-    axes[0].set_xlabel("N (training examples per class)")
+    axes[0].set_xlabel("N (half the total training photos)")
     axes[0].set_ylabel("test accuracy")
     axes[0].set_title("Real Waterbirds: sample complexity\n(bird type vs. background place)")
     axes[0].legend()

@@ -5,38 +5,38 @@
   "results": [
     {
       "p": 0.0,
-      "test_acc": 0.67,
-      "conflict_acc": 0.65
+      "test_acc": 0.6666666666666666,
+      "conflict_acc": 0.63
     },
     {
       "p": 0.5,
-      "test_acc": 0.7033333333333334,
-      "conflict_acc": 0.5833333333333334
+      "test_acc": 0.6966666666666667,
+      "conflict_acc": 0.5733333333333334
     },
     {
       "p": 0.7,
-      "test_acc": 0.7033333333333334,
-      "conflict_acc": 0.55
+      "test_acc": 0.6833333333333333,
+      "conflict_acc": 0.57
     },
     {
       "p": 0.8,
-      "test_acc": 0.6733333333333333,
-      "conflict_acc": 0.5566666666666666
+      "test_acc": 0.6666666666666666,
+      "conflict_acc": 0.56
     },
     {
       "p": 0.9,
-      "test_acc": 0.67,
+      "test_acc": 0.6633333333333333,
       "conflict_acc": 0.5366666666666666
     },
     {
       "p": 0.95,
-      "test_acc": 0.66,
+      "test_acc": 0.6633333333333333,
       "conflict_acc": 0.53
     },
     {
       "p": 1.0,
-      "test_acc": 0.66,
-      "conflict_acc": 0.56
+      "test_acc": 0.6566666666666666,
+      "conflict_acc": 0.5666666666666667
     }
   ]
 }

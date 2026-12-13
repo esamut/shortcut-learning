@@ -11,9 +11,10 @@ learn from the full photo is the predicted shortcut.
 
 We also build our own p-sweep: the dataset gives us all 4 groups
 (landbird/land, landbird/water, waterbird/land, waterbird/water), so we
-can resample them at any correlation rate p, exactly like our synthetic
-D_p generator, and directly test whether the predicted-easier attribute
-is the one the model actually latches onto.
+can vary the match probability p by resampling training and evaluation
+images separately from the source train and test splits. Conflict
+accuracy is a diagnostic of reliance, not a direct measurement of which
+attribute the model uses.
 
 Usage:
     python waterbirds_experiment.py cache          # one-time: download+decode+cache images
@@ -26,6 +27,7 @@ import io
 import json
 import math
 import random
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -41,6 +43,7 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 IMG_SIZE = 64
 CACHE_PATH = Path("results/waterbirds_cache.pt")
 RESULTS_DIR = Path("results")
+PROTOCOL = "source-split-v1"
 PARQUET_URLS = {
     "train": "https://huggingface.co/datasets/grodino/waterbirds/resolve/main/data/train-00000-of-00001.parquet",
     "test": "https://huggingface.co/datasets/grodino/waterbirds/resolve/main/data/test-00000-of-00001.parquet",
@@ -61,6 +64,7 @@ def build_cache():
     tmp_dir = Path("/tmp/wb")
     tmp_dir.mkdir(exist_ok=True)
     xs, ys, places = [], [], []
+    split_sizes = {}
 
     for split, url in PARQUET_URLS.items():
         path = tmp_dir / f"{split}.parquet"
@@ -69,6 +73,7 @@ def build_cache():
             urllib.request.urlretrieve(url, path)
         t = pq.read_table(path, columns=["image", "label", "place"])
         d = t.to_pydict()
+        split_sizes[split] = t.num_rows
         print(f"decoding {split}: {len(d['label'])} images...")
         for img_struct, y, place in zip(d["image"], d["label"], d["place"]):
             img = Image.open(io.BytesIO(img_struct["bytes"])).convert("RGB")
@@ -78,26 +83,41 @@ def build_cache():
             ys.append(y)
             places.append(place)
 
-    data = {"x": torch.stack(xs), "y": torch.tensor(ys), "place": torch.tensor(places)}
+    data = {"x": torch.stack(xs), "y": torch.tensor(ys), "place": torch.tensor(places),
+            "n_source_train": split_sizes["train"]}  # cache order: train, then test
     CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(data, CACHE_PATH)
-    print(f"cached {len(ys)} images to {CACHE_PATH}")
+    # Don't replace a working cache if serialization fails or is interrupted.
+    with tempfile.TemporaryDirectory(dir=CACHE_PATH.parent) as tmp:
+        staged = Path(tmp) / CACHE_PATH.name
+        torch.save(data, staged)
+        staged.replace(CACHE_PATH)
+    print(f"cached {split_sizes} to {CACHE_PATH}")
 
 
 def load_cache():
     if not CACHE_PATH.exists():
         raise SystemExit(f"No cache at {CACHE_PATH}. Run `python waterbirds_experiment.py cache` first.")
-    return torch.load(CACHE_PATH)
+    data = torch.load(CACHE_PATH, weights_only=True)
+    n_train = data.get("n_source_train")
+    if not isinstance(n_train, int) or not 0 < n_train < len(data["y"]):
+        raise SystemExit(
+            f"{CACHE_PATH} does not record the source split boundary. "
+            "Run `python waterbirds_experiment.py cache` to rebuild it before training."
+        )
+    return data
 
 
-def group_indices(data):
-    """{(y, place): [indices]} -- the 4 Waterbirds groups."""
-    y, place = data["y"], data["place"]
-    groups = {}
-    for yy in (0, 1):
-        for pp in (0, 1):
-            idx = ((y == yy) & (place == pp)).nonzero(as_tuple=True)[0].tolist()
-            groups[(yy, pp)] = idx
+def source_indices(data):
+    n_train = data["n_source_train"]
+    return range(n_train), range(n_train, len(data["y"]))
+
+
+def group_indices(data, indices):
+    """Group only the rows belonging to the requested source split."""
+    y, place = data["y"].tolist(), data["place"].tolist()
+    groups = {(yy, pp): [] for yy in (0, 1) for pp in (0, 1)}
+    for i in indices:
+        groups[y[i], place[i]].append(i)
     return groups
 
 
@@ -112,15 +132,15 @@ def make_dataset(data, indices, label_key):
 
 
 def sample_complexity(label_key, data, rng, seed=0):
-    all_idx = list(range(len(data["y"])))
-    rng.shuffle(all_idx)
-    test_idx, pool_idx = all_idx[:400], all_idx[400:]
-    test_ds = make_dataset(data, test_idx, label_key)
+    train_idx, test_idx = source_indices(data)
+    pool_idx = list(train_idx)
+    rng.shuffle(pool_idx)
+    test_ds = make_dataset(data, list(test_idx), label_key)
     test_loader = DataLoader(test_ds, batch_size=64)
 
     acc_by_n = []
     for n in N_LIST:
-        train_idx = pool_idx[:n * 2]  # 2 classes
+        train_idx = pool_idx[:n * 2]  # nominal per-class budget; not stratified
         if len(train_idx) < n * 2:
             break
         train_ds = make_dataset(data, train_idx, label_key)
@@ -137,9 +157,12 @@ def sample_complexity(label_key, data, rng, seed=0):
 
 
 def prequential_mdl(label_key, data, rng, seed=0):
-    all_idx = list(range(len(data["y"])))
+    train_idx, _ = source_indices(data)
+    all_idx = list(train_idx)
+    if len(all_idx) < 2 * N_LIST[-1]:
+        raise ValueError("Source training split is too small for the MDL block schedule.")
     rng.shuffle(all_idx)
-    LOG2_K = 1.0  # 2 balanced classes
+    LOG2_K = 1.0  # uniform code over two classes
 
     boundaries = [0] + N_LIST
     total_bits = 0.0
@@ -187,17 +210,28 @@ def build_p_split(groups, p, n_per_class, rng, force_conflict=False):
     return xs_idx, ys
 
 
-def run_p_sweep(p_values, n_train_per_class, n_test_per_class, data, groups, seed=0):
+def run_p_sweep(p_values, n_train_per_class, n_test_per_class, data, seed=0):
+    source_train, source_test = source_indices(data)
+    train_groups = group_indices(data, source_train)
+    test_groups = group_indices(data, source_test)
+    for name, groups in [("train", train_groups), ("test", test_groups)]:
+        if not all(groups.values()):
+            raise ValueError(f"Source {name} split must contain all four Waterbirds groups.")
+        print(f"source {name} group sizes: " + str({k: len(v) for k, v in groups.items()}))
+
+    # Reuse exactly the same held-out conflict examples at every p. Sampling
+    # is still with replacement *within* each source split, for rare groups.
+    conflict_idx, conflict_y = build_p_split(
+        test_groups, 0.0, n_test_per_class, random.Random(seed + 2), force_conflict=True)
+    conflict_ds = TensorDataset(data["x"][conflict_idx], torch.tensor(conflict_y))
     results = []
     for p in p_values:
-        rng = random.Random(seed)
-        train_idx, train_y = build_p_split(groups, p, n_train_per_class, rng)
-        test_idx, test_y = build_p_split(groups, p, n_test_per_class, rng)
-        conflict_idx, conflict_y = build_p_split(groups, p, n_test_per_class, rng, force_conflict=True)
-
+        train_idx, train_y = build_p_split(
+            train_groups, p, n_train_per_class, random.Random(seed))
+        test_idx, test_y = build_p_split(
+            test_groups, p, n_test_per_class, random.Random(seed + 1))
         train_ds = TensorDataset(data["x"][train_idx], torch.tensor(train_y))
         test_ds = TensorDataset(data["x"][test_idx], torch.tensor(test_y))
-        conflict_ds = TensorDataset(data["x"][conflict_idx], torch.tensor(conflict_y))
 
         torch.manual_seed(seed)
         model = SmallCNN(n_classes=2).to(DEVICE)
@@ -235,7 +269,7 @@ def main():
     print(f"loaded {len(data['y'])} cached images\n")
 
     if args.cmd == "sample-complexity":
-        out = {}
+        out = {"protocol": PROTOCOL}
         for label_key, name in [("y", "bird_type"), ("place", "background_place")]:
             print(f"== {name} ==")
             rng = random.Random(args.seed)
@@ -247,7 +281,7 @@ def main():
         print("saved to results/waterbirds_sample_complexity.json")
 
     elif args.cmd == "prequential-mdl":
-        out = {}
+        out = {"protocol": PROTOCOL}
         for label_key, name in [("y", "bird_type"), ("place", "background_place")]:
             print(f"== {name} ==")
             rng = random.Random(args.seed)
@@ -259,12 +293,11 @@ def main():
         print("saved to results/waterbirds_prequential_mdl.json")
 
     elif args.cmd == "p-sweep":
-        groups = group_indices(data)
-        print({k: len(v) for k, v in groups.items()})
         results = run_p_sweep(args.p, args.n_train_per_class, args.n_test_per_class,
-                               data, groups, args.seed)
+                              data, args.seed)
         RESULTS_DIR.mkdir(exist_ok=True)
-        (RESULTS_DIR / "waterbirds_p_sweep.json").write_text(json.dumps({"results": results}, indent=2))
+        out = {"protocol": PROTOCOL, "results": results}
+        (RESULTS_DIR / "waterbirds_p_sweep.json").write_text(json.dumps(out, indent=2))
         print("saved to results/waterbirds_p_sweep.json")
 
 
