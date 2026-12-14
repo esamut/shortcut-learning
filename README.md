@@ -32,18 +32,43 @@ python3 -m venv .venv
 ./run_all.sh
 ```
 
-Runs every experiment in order and regenerates all figures. Takes about
-1.5-2 hours on CPU. Waterbirds needs internet access once (~450MB
+Runs the original experiment sequence and regenerates its figures. The
+refined blog-post runs are documented separately below. The original run
+was estimated at 1.5-2 hours on CPU. Waterbirds needs internet access once (~450MB
 download, cached afterward, gitignored). See the script for the
 individual commands if you want to run a subset.
+
+To rerun just the six synthetic background families on the 0.1 grid
+(plus `p=1/3` and `p=0.95`), use the commands below. The refined run
+reuses the saved complexity probes and writes separately from the original run.
+
+```bash
+.venv/bin/python run_refined.py
+for cutoff in 0.5 0.6 0.7; do
+  .venv/bin/python predict_pc.py --sweep-dir results/refined --threshold "$cutoff" \
+    --output "results/refined/predict_pc_$cutoff.json"
+done
+.venv/bin/python plots_refined.py
+```
+
+To repeat the same grid with the MLP instead of the CNN (used for the
+architecture-dependence check):
+
+```bash
+.venv/bin/python run_refined.py --model mlp
+for cutoff in 0.5 0.6 0.7; do
+  .venv/bin/python predict_pc.py --sweep-dir results/refined_mlp --threshold "$cutoff" \
+    --vinfo-models mlp full_cnn --output "results/refined_mlp/predict_pc_$cutoff.json"
+done
+```
 
 ## Synthetic setup
 
 The label is the foreground shape. With probability `p`, the background
 class matches the shape class; otherwise it is drawn uniformly from the
 two other classes. At `p=0` the background always disagrees and still
-rules out one class. Independence occurs at `p=1/3`, which we did not
-sample. For each `p`, we train a new model and evaluate it both on a test
+rules out one class. Independence occurs at `p=1/3`, included in the
+refined sweep. For each `p`, we train a new model and evaluate it both on a test
 set with the same match probability and on a conflict set where the
 background always disagrees.
 
@@ -130,14 +155,14 @@ family choice genuinely changes what signal is exploitable:
 
 ## Synthetic results
 
-![Conflict accuracy by match probability for the six background families.](results/figures/p_sweep.png)
+![Conflict accuracy by match probability for the six background families.](results/refined/conflict_curves.png)
 
 A noise background takes about 87,000 bits to compress, versus 287 bits
 for a solid background. Yet the CNN reaches 90% accuracy on either cue
 with two examples per class when the background is shown alone. The
 same accuracy threshold takes 200 examples per class for shapes alone
-and for `blobs`, versus 2–10 for the other backgrounds. At `p=1`,
-`blobs` retains 41.7% conflict accuracy, higher than the other five
+and for `blobs`, versus 2-10 for the other backgrounds. At `p=1` in the refined sweep,
+`blobs` retains 45.7% conflict accuracy, higher than the other five
 families but still below the 50% cutoff.
 
 ### Predicting the crossing
@@ -148,29 +173,36 @@ predicts the mean `p_c` of those five families.
 
 | Predictor | Leave-one-out RMSE |
 |-----------|-------------------:|
-| CNN V-information | 0.104 |
-| Mean of the other families | 0.129 |
-| Log prequential MDL | 0.132 |
-| Log compressed image size | 0.180 |
-| Log sample complexity | 0.272 |
+| CNN V-information | 0.054 |
+| Log prequential MDL | 0.074 |
+| Mean of the other families | 0.091 |
+| Log compressed image size | 0.117 |
+| Log sample complexity | 0.190 |
 
-V-information is the only measure to beat the mean baseline at the 50%
-cutoff. Repeating the calculation at 60% or 70% puts all four measures
-behind the baseline. With six families and one seed per configuration,
-we do not have a reliable ranking across cutoffs.
+On the refined grid, V-information and prequential MDL beat the mean at
+50% conflict accuracy. At 60% and 70%, the mean had the lowest error.
+The original seven-point sweep remains under `results/train_*.json`.
 
-![Leave-one-out predictions against interpolated p_c at the 50% cutoff.](results/figures/predict_pc.png)
+![Prediction error against the mean baseline at three accuracy levels.](results/refined/prediction_errors.png)
 
 ### Changing the model and the foreground
 
-For noise at `p=1`, conflict accuracy was 0% for the CNN and 56.7% for
-the downsampled MLP. The corresponding noise probes gave about 1.59 and
-0.05 bits per example of V-information. Both models scored below 1% on
-checker conflicts at `p=1`, although their curves differed at lower
-match probabilities. The model swap also changes input resolution, so
-it does not isolate the effect of convolutions.
+V-information for solid, gradient, stripes, and checker was within
+1.36-1.59 bits for both the CNN and the MLP. For noise and blobs, the
+CNN's V-information stayed high (1.59 and 1.12) but the MLP's collapsed
+(0.05 and -0.03). Retraining the full refined sweep with the MLP
+confirmed the predicted split: conflict accuracy fell below 50% on the
+first four families for both models, while on noise and blobs the MLP's
+accuracy never fell below 50% at any tested `p`, staying in a 50-65%
+range throughout. The model swap also changes input resolution, so it
+does not isolate the effect of convolutions.
 
-![CNN and downsampled MLP conflict accuracy for noise and checker backgrounds.](results/figures/architecture_comparison.png)
+Fitting the `p_c` regression under the MLP only works on the four
+families that cross 50% at all, and those four crossings cluster
+between 0.43 and 0.48. With that narrow a range we do not trust the
+resulting RMSE ranking; see `results/refined_mlp/predict_pc_0.5.json`.
+
+![CNN and MLP conflict accuracy across all six background families.](results/figures/architecture_comparison.png)
 
 With the solid background held fixed, the medium and complex polygon
 sets had lower conflict accuracy than the simple set at every tested
@@ -184,11 +216,14 @@ crossing to interpolate.
 
 We draw training images from the source train split and evaluation
 images from the source test split, with replacement within each split.
-The same held-out conflict sample is used throughout the sweep. From
-`p=0.5` to `p=1`, bird classification accuracy on that sample fell from
-61.9% to 21.3%. At `p=1`, accuracy on the matching test sample was 87.5%.
+The same held-out conflict sample is used throughout the sweep. Bird
+classification accuracy on that sample was 83.1% at `p=0`, 61.9% at
+independence (`p=0.5`), and 21.3% at `p=1`. At `p=1`, accuracy on the
+matching test sample was 87.5%.
 
-In a separate probe using whole photos, the prequential code was shorter
+On whole photos, CNN V-information was 0.74 bits per photo for background
+place and −0.39 for bird type, relative to each label's training class
+prior. The prequential code was also shorter
 for background place than for bird type (437 vs. 506 bits). At the
 largest training budget (800 photos), test accuracy was 84.0% for place
 and 64.4% for bird type. Neither task reached 90%, so the sample
@@ -197,7 +232,7 @@ prediction from whole photos, not from isolated pixels of birds or
 backgrounds. The sweep tests for reliance on the background association;
 it does not test the synthetic `p_c` predictor.
 
-![Waterbirds learning curves and held-out conflict accuracy under the source-split protocol.](results/figures/waterbirds.png)
+![Waterbirds bird classification accuracy on a fixed held-out conflict sample.](results/figures/waterbirds.png)
 
 To rerun Waterbirds on its own:
 
@@ -205,8 +240,13 @@ To rerun Waterbirds on its own:
 .venv/bin/python waterbirds_experiment.py cache
 .venv/bin/python waterbirds_experiment.py sample-complexity
 .venv/bin/python waterbirds_experiment.py prequential-mdl
+.venv/bin/python waterbirds_experiment.py v-information --seed 0
 .venv/bin/python waterbirds_experiment.py p-sweep --p 0.5 0.7 0.8 0.9 0.95 1.0 \
-    --n-train-per-class 300 --n-test-per-class 80
+    --seed 0 --n-train-per-class 300 --n-test-per-class 80
+.venv/bin/python waterbirds_experiment.py p-sweep --p 0 0.1 0.2 0.3 0.4 \
+    --seed 0 --n-train-per-class 300 --n-test-per-class 80 \
+    --save results/waterbirds_p_sweep_below_half.json
+.venv/bin/python plots.py
 ```
 
 The current JSONs are marked `"protocol": "source-split-v1"`. Older
@@ -247,10 +287,11 @@ stratifying by label.
 ## Known limitations
 
 - Single seed per configuration, so no error bars.
-- The `p` grid is coarse (7 points).
+- Crossings are interpolated on a discrete grid. The architecture and polygon comparisons use the original seven-point grid.
 - No learning-order-dynamics experiment: we only check final accuracy,
   not how reliance shifts across training steps.
 - Waterbirds uses a small from-scratch CNN at low resolution rather than
   a pretrained backbone.
-- The architecture-dependence experiment covers only 2 of the 6
-  background families.
+- The architecture-dependence regression under the MLP only has 4
+  usable families (noise and blobs never cross 50%), clustered in a
+  narrow 0.43-0.48 range, so its measure ranking is not reliable.

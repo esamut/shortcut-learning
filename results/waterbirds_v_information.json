@@ -1,0 +1,44 @@
+{
+  "protocol": "source-split-v1",
+  "seed": 0,
+  "model": "full_cnn",
+  "device": "cpu",
+  "n_train": 3836,
+  "n_val": 959,
+  "n_test": 5794,
+  "max_epochs": 20,
+  "patience": 4,
+  "batch_size": 64,
+  "lr": 0.001,
+  "null": "empirical training class prior",
+  "results": {
+    "bird_type": {
+      "train_class_counts": [
+        2945,
+        891
+      ],
+      "test_class_counts": [
+        4510,
+        1284
+      ],
+      "h_v_y": 0.7635589491928754,
+      "h_v_y_given_x": 1.151509408331333,
+      "i_v": -0.3879504591384577,
+      "test_acc": 0.6644804970659303
+    },
+    "background_place": {
+      "train_class_counts": [
+        2843,
+        993
+      ],
+      "test_class_counts": [
+        2897,
+        2897
+      ],
+      "h_v_y": 1.1909628594151802,
+      "h_v_y_given_x": 0.4551278269904193,
+      "i_v": 0.7358350324247609,
+      "test_acc": 0.8726268553676216
+    }
+  }
+}

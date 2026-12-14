@@ -6,8 +6,9 @@ we adapt the approach to what's actually standard in the MDL/V-information
 probing literature for real data: run the *same* sample-complexity and
 prequential-MDL pipeline on the *same* full (uncropped) photos, once with
 y = bird type (landbird/waterbird) as the label, once with y = place
-(land/water background) as the label. Whichever attribute is easier to
-learn from the full photo is the predicted shortcut.
+(land/water background) as the label. The V-information probe likewise compares the two attributes using full
+photos, with a separate fitted class-prior baseline per attribute. These
+probes measure attribute predictability, not which cue the classifier uses.
 
 We also build our own p-sweep: the dataset gives us all 4 groups
 (landbird/land, landbird/water, waterbird/land, waterbird/water), so we
@@ -20,6 +21,7 @@ Usage:
     python waterbirds_experiment.py cache          # one-time: download+decode+cache images
     python waterbirds_experiment.py sample-complexity
     python waterbirds_experiment.py prequential-mdl
+    python waterbirds_experiment.py v-information
     python waterbirds_experiment.py p-sweep --p 0.5 0.7 0.8 0.9 0.95 1.0
 """
 import argparse
@@ -37,7 +39,8 @@ import torch.nn.functional as F
 from PIL import Image
 from torch.utils.data import DataLoader, TensorDataset
 
-from models import SmallCNN, accuracy, normalize, train_fixed_epochs
+from models import (SmallCNN, accuracy, bits_per_example, normalize,
+                    train_fixed_epochs, train_until_converged)
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 IMG_SIZE = 64
@@ -195,6 +198,52 @@ def prequential_mdl(label_key, data, rng, seed=0):
     return total_bits, block_costs
 
 
+def v_information(data, seed=0):
+    source_train, source_test = source_indices(data)
+    train_idx, val_idx = [], []
+    rng = random.Random(seed)
+    for group in group_indices(data, source_train).values():
+        if len(group) < 2:
+            raise ValueError("Each source training group needs at least two photos.")
+        rng.shuffle(group)
+        n_val = max(1, round(0.2 * len(group)))
+        train_idx.extend(group[n_val:])
+        val_idx.extend(group[:n_val])
+    test_idx = list(source_test)
+    max_epochs, patience, batch_size = 20, 4, 64
+    out = {"protocol": PROTOCOL, "seed": seed, "model": "full_cnn",
+           "device": DEVICE.type, "n_train": len(train_idx), "n_val": len(val_idx),
+           "n_test": len(test_idx), "max_epochs": max_epochs, "patience": patience,
+           "batch_size": batch_size, "lr": LR, "null": "empirical training class prior",
+           "results": {}}
+    for label_key, name in [("y", "bird_type"), ("place", "background_place")]:
+        train_ds = make_dataset(data, train_idx, label_key)
+        val_ds = make_dataset(data, val_idx, label_key)
+        test_ds = make_dataset(data, test_idx, label_key)
+        train_y, test_y = train_ds.tensors[1], test_ds.tensors[1]
+        counts = torch.bincount(train_y, minlength=2)
+        prior = counts.double() / len(train_y)
+        h_y = -prior[test_y].log2().mean().item()
+        torch.manual_seed(seed)
+        model = SmallCNN(n_classes=2).to(DEVICE)
+        print(f"== {name} ==", flush=True)
+        train_until_converged(
+            model, DataLoader(train_ds, batch_size=batch_size, shuffle=True),
+            DataLoader(val_ds, batch_size=batch_size), DEVICE,
+            max_epochs=max_epochs, patience=patience, lr=LR,
+        )
+        test_loader = DataLoader(test_ds, batch_size=batch_size)
+        h_y_given_x = bits_per_example(model, test_loader, DEVICE)
+        out["results"][name] = {
+            "train_class_counts": counts.tolist(),
+            "test_class_counts": torch.bincount(test_y, minlength=2).tolist(),
+            "h_v_y": h_y, "h_v_y_given_x": h_y_given_x, "i_v": h_y - h_y_given_x,
+            "test_acc": accuracy(model, test_loader, DEVICE),
+        }
+        print(f"  prior={h_y:.3f}, image={h_y_given_x:.3f}, I_V={h_y - h_y_given_x:.3f} bits/photo")
+    return out
+
+
 # --------------------------------------------------------------------------
 # Custom p-sweep: resample the 4 groups at a chosen correlation p
 # --------------------------------------------------------------------------
@@ -253,11 +302,14 @@ def main():
     sc_p.add_argument("--seed", type=int, default=0)
     pm_p = sub.add_parser("prequential-mdl")
     pm_p.add_argument("--seed", type=int, default=0)
+    vi_p = sub.add_parser("v-information")
+    vi_p.add_argument("--seed", type=int, default=0)
     ps_p = sub.add_parser("p-sweep")
     ps_p.add_argument("--p", type=float, nargs="+", required=True)
     ps_p.add_argument("--n-train-per-class", type=int, default=300)
     ps_p.add_argument("--n-test-per-class", type=int, default=100)
     ps_p.add_argument("--seed", type=int, default=0)
+    ps_p.add_argument("--save", type=Path, default=RESULTS_DIR / "waterbirds_p_sweep.json")
     args = ap.parse_args()
 
     if args.cmd == "cache":
@@ -292,13 +344,22 @@ def main():
         (RESULTS_DIR / "waterbirds_prequential_mdl.json").write_text(json.dumps(out, indent=2))
         print("saved to results/waterbirds_prequential_mdl.json")
 
+    elif args.cmd == "v-information":
+        out = v_information(data, args.seed)
+        RESULTS_DIR.mkdir(exist_ok=True)
+        path = RESULTS_DIR / "waterbirds_v_information.json"
+        path.write_text(json.dumps(out, indent=2) + "\n")
+        print(f"saved to {path}")
+
     elif args.cmd == "p-sweep":
         results = run_p_sweep(args.p, args.n_train_per_class, args.n_test_per_class,
                               data, args.seed)
-        RESULTS_DIR.mkdir(exist_ok=True)
-        out = {"protocol": PROTOCOL, "results": results}
-        (RESULTS_DIR / "waterbirds_p_sweep.json").write_text(json.dumps(out, indent=2))
-        print("saved to results/waterbirds_p_sweep.json")
+        args.save.parent.mkdir(parents=True, exist_ok=True)
+        out = {"protocol": PROTOCOL, "seed": args.seed,
+               "n_train_per_class": args.n_train_per_class,
+               "n_test_per_class": args.n_test_per_class, "results": results}
+        args.save.write_text(json.dumps(out, indent=2) + "\n")
+        print(f"saved to {args.save}")
 
 
 if __name__ == "__main__":

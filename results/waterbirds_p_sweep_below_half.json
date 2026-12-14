@@ -1,0 +1,33 @@
+{
+  "protocol": "source-split-v1",
+  "seed": 0,
+  "n_train_per_class": 300,
+  "n_test_per_class": 80,
+  "results": [
+    {
+      "p": 0.0,
+      "test_acc": 0.85,
+      "conflict_acc": 0.83125
+    },
+    {
+      "p": 0.1,
+      "test_acc": 0.69375,
+      "conflict_acc": 0.8375
+    },
+    {
+      "p": 0.2,
+      "test_acc": 0.66875,
+      "conflict_acc": 0.7875
+    },
+    {
+      "p": 0.3,
+      "test_acc": 0.64375,
+      "conflict_acc": 0.74375
+    },
+    {
+      "p": 0.4,
+      "test_acc": 0.58125,
+      "conflict_acc": 0.75
+    }
+  ]
+}

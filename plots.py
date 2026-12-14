@@ -10,6 +10,7 @@ run_all.sh), then:
 Figures are written to results/figures/.
 """
 import json
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 import matplotlib
@@ -190,68 +191,73 @@ def plot_master_comparison():
 # (checker)
 # --------------------------------------------------------------------------
 def plot_architecture_comparison():
-    families = ["noise", "checker"]
-    fig, axes = plt.subplots(1, len(families), figsize=(5.5 * len(families), 4.5),
-                              sharey=True)
+    """All six families, full_cnn (original 7-point grid) vs mlp (refined
+    0.1-step grid, results/refined_mlp/), restyled to match Figure 1."""
+    families = ["solid", "gradient", "stripes", "checker", "noise", "blobs"]
+    refined_cnn = RESULTS_DIR / "refined"
+    refined_mlp = RESULTS_DIR / "refined_mlp"
+    fig, axes = plt.subplots(2, 3, figsize=(10, 5.7), sharex=True, sharey=True,
+                             layout="constrained")
 
-    for ax, family in zip(axes, families):
-        for model_suffix, label, color in [("", "full_cnn", "tab:blue"),
-                                            ("_mlp", "mlp", "tab:red")]:
-            data = load_if_exists(f"train_{family}{model_suffix}.json")
-            if data is None:
-                continue
-            ps = [r["p"] for r in data["results"]]
-            conflict_acc = [r["conflict_acc"] for r in data["results"]]
-            ax.plot(ps, conflict_acc, marker="o", label=label, color=color)
-        ax.set_title(f"background family: {family}")
-        ax.set_xlabel("p")
-        ax.set_ylim(-0.05, 1.05)
-        ax.grid(alpha=0.3)
-        ax.legend()
-    axes[0].set_ylabel("conflict accuracy")
+    for ax, family in zip(axes.flat, families):
+        cnn_path = refined_cnn / f"train_{family}.json"
+        cnn = json.loads(cnn_path.read_text()) if cnn_path.exists() else None
+        if cnn is not None:
+            ps = [r["p"] for r in cnn["results"]]
+            conflict_acc = [r["conflict_acc"] for r in cnn["results"]]
+            ax.plot(ps, conflict_acc, marker="o", ms=3.5, lw=1.7, label="full_cnn", color="#1b6484")
+        mlp_path = refined_mlp / f"train_{family}.json"
+        if mlp_path.exists():
+            mlp = json.loads(mlp_path.read_text())
+            ps = [r["p"] for r in mlp["results"]]
+            conflict_acc = [r["conflict_acc"] for r in mlp["results"]]
+            ax.plot(ps, conflict_acc, marker="o", ms=3.5, lw=1.7, label="mlp", color="#a74703")
+        ax.axhline(0.5, color="#555555", ls="--", lw=1)
+        ax.set_title(family.capitalize(), loc="left", weight="bold")
+        ax.set(xlim=(-0.02, 1.02), ylim=(-0.02, 1.02), xticks=[0, .2, .4, .6, .8, 1],
+               yticks=[0, .25, .5, .75, 1])
+        ax.spines[["top", "right"]].set_visible(False)
+    fig.supxlabel("Training match probability  p")
+    fig.supylabel("Conflict accuracy")
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="outside upper center", ncols=2, frameon=False)
 
-    fig.suptitle("Does p_c depend on the production architecture?")
-    fig.tight_layout()
-    fig.savefig(FIG_DIR / "architecture_comparison.png", dpi=150)
+    fig.savefig(FIG_DIR / "architecture_comparison.png", dpi=180)
     plt.close(fig)
 
 
 # --------------------------------------------------------------------------
-# 7. Waterbirds: isolated-feature sample complexity + the resampled p-sweep
+# 7. Waterbirds: the same conflict-accuracy curve as in the synthetic task
 # --------------------------------------------------------------------------
 def plot_waterbirds():
-    sc = load("waterbirds_sample_complexity.json")
-    pmdl = load("waterbirds_prequential_mdl.json")
-    psweep = load("waterbirds_p_sweep.json")["results"]
+    sweep = load_if_exists("waterbirds_p_sweep.json")
+    if sweep is None:
+        return
 
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
-
-    for name, color in [("bird_type", "tab:orange"), ("background_place", "tab:blue")]:
-        ns = [n for n, _ in sc[name]["curve"]]
-        accs = [a for _, a in sc[name]["curve"]]
-        axes[0].plot(ns, accs, marker="o", label=name, color=color)
-    axes[0].set_xscale("log")
-    axes[0].set_xlabel("N (half the total training photos)")
-    axes[0].set_ylabel("test accuracy")
-    axes[0].set_title("Real Waterbirds: sample complexity\n(bird type vs. background place)")
-    axes[0].legend()
-    axes[0].grid(alpha=0.3)
-
-    ps = [r["p"] for r in psweep]
-    test_acc = [r["test_acc"] for r in psweep]
-    conflict_acc = [r["conflict_acc"] for r in psweep]
-    axes[1].plot(ps, test_acc, marker="o", label="test acc", color="tab:green")
-    axes[1].plot(ps, conflict_acc, marker="o", label="conflict acc", color="tab:red")
-    axes[1].set_xlabel("p (resampled correlation)")
-    axes[1].set_ylim(-0.05, 1.05)
-    axes[1].set_title("Real Waterbirds: resampled p-sweep")
-    axes[1].legend()
-    axes[1].grid(alpha=0.3)
-
-    fig.suptitle(f"Waterbirds: prequential MDL -- bird_type={pmdl['bird_type']['total_bits']:.0f} bits, "
-                 f"background_place={pmdl['background_place']['total_bits']:.0f} bits")
-    fig.tight_layout()
-    fig.savefig(FIG_DIR / "waterbirds.png", dpi=150)
+    fig, ax = plt.subplots(figsize=(6.4, 3.45), layout="constrained")
+    rows = sweep["results"]
+    below_half = load_if_exists("waterbirds_p_sweep_below_half.json")
+    if below_half is not None:
+        if below_half["protocol"] != sweep["protocol"]:
+            raise ValueError("Waterbirds sweeps use different protocols.")
+        rows = sorted(rows + below_half["results"], key=lambda row: row["p"])
+    ps = [row["p"] for row in rows]
+    conflict = [row["conflict_acc"] for row in rows]
+    ax.axvline(0.5, color="#737373", lw=1, ls=":", label="Independence")
+    ax.plot(ps, conflict, color="#1b6484", marker="o", ms=3.5, lw=1.7,
+            label="Measured accuracy")
+    labels = [(p, acc) for p, acc in zip(ps, conflict) if p in (ps[0], 0.5, ps[-1])]
+    for p, acc in labels:
+        offset, align = (-5, "right") if p == ps[-1] else (5, "left")
+        percent = (100 * Decimal(str(acc))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+        ax.annotate(f"{percent}%", (p, acc), xytext=(offset, 18 if p == ps[-1] else 12),
+                    textcoords="offset points", ha=align)
+    ax.set(xlim=(-0.02, 1.02), ylim=(-0.02, 1.02), xlabel="Training match probability  p",
+           ylabel="Conflict accuracy", xticks=[0, .2, .4, .6, .8, 1],
+           yticks=[0, .25, .5, .75, 1])
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.legend(loc="upper right", frameon=False)
+    fig.savefig(FIG_DIR / "waterbirds.png", dpi=180)
     plt.close(fig)
 
 
@@ -297,60 +303,45 @@ def plot_predict_pc():
 # and the actual p-sweep (dramatic early shortcut takeover) in one figure.
 # --------------------------------------------------------------------------
 def plot_shape_complexity():
-    mdl_levels = load_if_exists("shape_levels_mdl.json")
-    sc = load_if_exists("shape_level_sample_complexity.json")
-    if mdl_levels is None or sc is None:
+    pmdl = load_if_exists("shape_level_prequential_mdl.json")
+    pmdl_orig = load_if_exists("prequential_mdl.json")
+    if pmdl is None or pmdl_orig is None:
         return
 
-    fig, axes = plt.subplots(1, 3, figsize=(16, 4.5))
+    fig, (left, right) = plt.subplots(1, 2, figsize=(8.6, 3.6), layout="constrained")
 
-    # (a) MDL across levels -- essentially flat, raw MDL is blind to this axis
-    labels, values = [], []
-    for level, entries in mdl_levels.items():
-        for ngon, bits in entries.items():
-            labels.append(f"{level}\n{ngon}")
-            values.append(bits)
-    axes[0].bar(range(len(labels)), values, color="tab:blue")
-    axes[0].set_xticks(range(len(labels)))
-    axes[0].set_xticklabels(labels, fontsize=7)
-    axes[0].set_ylabel("MDL (bits)")
-    axes[0].set_title("Raw MDL across shape-complexity levels\n(flat -- blind to this axis)")
-    axes[0].grid(alpha=0.3, axis="y")
+    levels = ["shape", "shape_simple", "shape_medium", "shape_complex"]
+    paths = ["train_solid.json", "train_shape_simple.json",
+             "train_shape_medium.json", "train_shape_complex.json"]
+    labels = ["Triangle/circle/square (original)", "3/4/5-sided polygons",
+              "5/7/9-sided polygons", "9/12/16-sided polygons"]
+    palette = ["#1b6484", "#a74703", "#78388c", "#12816b"]
 
-    # (b) sample complexity curves
-    for i, (feature, r) in enumerate(sc["results"].items()):
-        ns = [n for n, _ in r["curve"]]
-        accs = [a for _, a in r["curve"]]
-        axes[1].plot(ns, accs, marker="o", label=f"{feature} (N*={r['n_star']})",
-                     color=COLORS[i % len(COLORS)])
-    axes[1].axhline(sc["threshold"], color="gray", linestyle="--", linewidth=1)
-    axes[1].set_xscale("log")
-    axes[1].set_xlabel("N (training examples per class)")
-    axes[1].set_ylabel("test accuracy")
-    axes[1].set_title("Sample complexity: shape vs. n-gon levels")
-    axes[1].legend(fontsize=8)
-    axes[1].grid(alpha=0.3)
-
-    # (c) actual p-sweep, shape complexity paired with a fixed (solid) background
-    for i, level in enumerate(SHAPE_LEVELS):
-        name = "solid" if level == "shape" else f"shape_{level.split('_')[1]}"
-        path_name = "train_solid.json" if level == "shape" else f"train_shape_{level.split('_')[1]}.json"
+    for level, path_name, label, color in zip(levels, paths, labels, palette):
         data = load_if_exists(path_name)
         if data is None:
             continue
         ps = [r["p"] for r in data["results"]]
         conflict_acc = [r["conflict_acc"] for r in data["results"]]
-        axes[2].plot(ps, conflict_acc, marker="o", label=level, color=COLORS[i % len(COLORS)])
-    axes[2].set_xlabel("p")
-    axes[2].set_ylabel("conflict accuracy")
-    axes[2].set_ylim(-0.05, 1.05)
-    axes[2].set_title("p-sweep: harder shapes paired with\nthe same fixed (solid) background")
-    axes[2].legend(fontsize=8)
-    axes[2].grid(alpha=0.3)
+        left.plot(ps, conflict_acc, marker="o", ms=3.5, lw=1.7, label=label, color=color)
+    left.axhline(0.5, color="#555555", ls="--", lw=1)
+    left.set(xlim=(-0.02, 1.02), ylim=(-0.02, 1.02), xticks=[0, .2, .4, .6, .8, 1],
+             yticks=[0, .25, .5, .75, 1], xlabel="Training match probability  p",
+             ylabel="Conflict accuracy")
+    left.set_title("Conflict accuracy by shape set", loc="left", weight="bold")
+    left.legend(fontsize=7, frameon=False)
+    left.spines[["top", "right"]].set_visible(False)
 
-    fig.suptitle("Foreground (shape) complexity axis: independent replication of the main finding")
-    fig.tight_layout()
-    fig.savefig(FIG_DIR / "shape_complexity.png", dpi=150)
+    bits = [pmdl_orig["results"]["shape"]["total_bits"]] + [
+        pmdl["results"][level]["total_bits"] for level in
+        ["shape_simple", "shape_medium", "shape_complex"]]
+    bar_labels = ["Triangle/\ncircle/square", "3/4/5\nsides", "5/7/9\nsides", "9/12/16\nsides"]
+    right.bar(bar_labels, bits, color=palette, width=0.55)
+    right.set(ylabel="Prequential MDL (bits)")
+    right.set_title("Code length for the isolated shapes", loc="left", weight="bold")
+    right.spines[["top", "right"]].set_visible(False)
+
+    fig.savefig(FIG_DIR / "shape_complexity.png", dpi=180)
     plt.close(fig)
 
 

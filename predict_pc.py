@@ -68,12 +68,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--threshold", type=float, default=0.5,
                      help="conflict-accuracy threshold defining p_c")
+    ap.add_argument("--sweep-dir", type=Path, default=RESULTS_DIR,
+                    help="directory with train_<family>.json; probes still come from results/")
+    ap.add_argument("--vinfo-models", nargs="+", default=["full_cnn"],
+                    help="observer model(s) from v_information.json to include as predictors")
+    ap.add_argument("--output", type=Path, default=None)
     args = ap.parse_args()
 
     # 1. Compute p_c per family from the existing p-sweep curves
     pcs = {}
     for fam in FAMILIES:
-        d = load(f"train_{fam}.json")
+        d = json.loads((args.sweep_dir / f"train_{fam}.json").read_text())
         ps = [r["p"] for r in d["results"]]
         ca = [r["conflict_acc"] for r in d["results"]]
         pc = compute_pc(ps, ca, args.threshold)
@@ -87,6 +92,13 @@ def main():
     usable = {f: pc for f, pc in pcs.items() if pc is not None}
     families = list(usable.keys())
     y = [usable[f] for f in families]
+    if len(y) < 3:
+        raise SystemExit("At least three observed crossings are needed for leave-one-out fitting.")
+    baseline_preds = [(sum(y) - target) / (len(y) - 1) for target in y]
+    baseline = {
+        "families": families, "y": y, "preds": baseline_preds,
+        "rmse": float(np.sqrt(np.mean((np.array(baseline_preds) - y) ** 2))),
+    }
 
     # 2. Gather each complexity measure for the same families
     mdl = load("mdl_report.json")["backgrounds"]
@@ -98,8 +110,9 @@ def main():
         "log2(raw MDL)": [math.log2(mdl[f]) for f in families],
         "log2(N*)": [math.log2(sc[f]["n_star"] or 1000) for f in families],
         "log2(prequential MDL)": [math.log2(pmdl[f]["total_bits"]) for f in families],
-        "V-info (full_cnn)": [vinfo["full_cnn"][f]["i_v"] for f in families],
     }
+    for model_name in args.vinfo_models:
+        measures[f"V-info ({model_name})"] = [vinfo[model_name][f]["i_v"] for f in families]
 
     # 3. Leave-one-out predictive test for each measure
     print(f"{'measure':24s} | {'LOO RMSE':>9s} | {'LOO MAE':>9s} | {'slope sign':>10s}")
@@ -117,9 +130,12 @@ def main():
         row = " | ".join(f"{results[m]['preds'][i]:20.3f}" for m in measures)
         print(f"{fam:10s} | {y[i]:12.3f} | {row}")
 
-    out = {"threshold": args.threshold, "pcs": pcs, "measures": results}
-    (RESULTS_DIR / "predict_pc.json").write_text(json.dumps(out, indent=2))
-    print(f"\nsaved to {RESULTS_DIR / 'predict_pc.json'}")
+    print(f"\nMean baseline LOO RMSE: {baseline['rmse']:.3f}")
+    out = {"threshold": args.threshold, "pcs": pcs, "baseline": baseline, "measures": results}
+    output = args.output or args.sweep_dir / "predict_pc.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(out, indent=2) + "\n")
+    print(f"saved to {output}")
 
 
 if __name__ == "__main__":
